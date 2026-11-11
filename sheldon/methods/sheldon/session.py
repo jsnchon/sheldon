@@ -129,6 +129,8 @@ class Session:
                     return f"This turn is {step.tag}; submit it with {step.tool['name']}, not {name}."
                 return await base_execute(name, arguments)
 
+            execute.prefetch = base_execute.prefetch  # type: ignore[attr-defined]
+
         convo = await ctx.llm.converse(
             text, tools=tool_definitions(sub, submit), execute=execute,
             system=self.system, max_iterations=steps + 1, finish=FINISH,

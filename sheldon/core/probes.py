@@ -27,6 +27,7 @@ reason, and `tests/test_no_label_leak.py` checks it.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 import sqlite3
@@ -731,6 +732,8 @@ class ProbeSet:
         #: its number -- which is exactly the lookup that failed on the task
         #: where the loop retrieved the root cause and never cited it.
         self.record_dir: Path | None = None
+        #: probe runs started ahead of `dispatch` by `prefetch`, keyed by call.
+        self._prefetched: dict[str, list[asyncio.Task[ProbeResult]]] = {}
         for probe in probes or []:
             self.add(probe)
 
@@ -782,14 +785,44 @@ class ProbeSet:
         not depend on dict insertion order across runs."""
         return [self.probes[name].tool_definition() for name in sorted(self.probes)]
 
+    def prefetch(self, calls: list[tuple[str, dict[str, Any]]]) -> Callable[[], None]:
+        """Start these probe calls now, so their I/O overlaps; `dispatch` then
+        picks up each result instead of running the probe itself.
+
+        Only `probe.run` runs early. Everything `dispatch` records -- history,
+        retrieval ids and files -- still happens when it is called, in the order
+        it is called, so a turn's bookkeeping is the same as running the calls
+        one by one. Safe only for probes whose calls in one turn cannot depend
+        on each other (see `LLM.parallel_tools`). Returns a callback that
+        cancels whatever was started but never dispatched.
+        """
+        for name, arguments in calls:
+            probe = self.probes.get(name)
+            if probe is None or probe.server_side:
+                continue
+            task = asyncio.ensure_future(probe.run(**arguments))
+            self._prefetched.setdefault(_call_key(name, arguments), []).append(task)
+
+        def discard() -> None:
+            for tasks in self._prefetched.values():
+                for task in tasks:
+                    if not task.done():
+                        task.cancel()
+                    elif not task.cancelled():
+                        task.exception()  # retrieved, so asyncio doesn't warn
+            self._prefetched.clear()
+
+        return discard
+
     async def dispatch(self, name: str, arguments: dict[str, Any]) -> ProbeResult:
         probe = self.probes.get(name)
         if probe is None:
             return ProbeResult(summary=f"no such probe: {name}", ok=False)
         if probe.server_side:  # pragma: no cover - never dispatched locally
             return ProbeResult(summary=f"{name} runs server-side", ok=False)
+        waiting = self._prefetched.get(_call_key(name, arguments))
         try:
-            result = await probe.run(**arguments)
+            result = await (waiting.pop(0) if waiting else probe.run(**arguments))
         except Exception as e:
             result = ProbeResult(summary=f"{type(e).__name__}: {e}", ok=False)
         self.history.append((probe, result))
@@ -828,6 +861,11 @@ class ProbeSet:
             )
         except OSError:
             self.record_dir = None  # stop trying; one warning's worth of noise
+
+
+def _call_key(name: str, arguments: dict[str, Any]) -> str:
+    """Identifies one call for `ProbeSet.prefetch` -> `dispatch`."""
+    return json.dumps([name, arguments], sort_keys=True, default=str)
 
 
 class RecallProbe(Probe):

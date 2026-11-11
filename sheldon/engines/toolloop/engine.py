@@ -109,4 +109,7 @@ def _executor(ctx: RunContext, steps: int | None = None) -> Any:
             text = f"{text}\n\n{note}"
         return text
 
+    # For `LLM.parallel_tools`: lets `converse` start a turn's probe calls
+    # together while this function still dispatches them one by one.
+    execute.prefetch = ctx.tools.prefetch  # type: ignore[attr-defined]
     return execute
