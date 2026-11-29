@@ -12,6 +12,9 @@ You open lines of investigation. You map where answers and evidence could lie, a
 {% endif %}
 {% if tools %}
 - You can use the tools to look at the environment before you propose; a hypothesis grounded in what exists beats one about what might.
+{% if group_calls %}
+- {{ group_calls }}
+{% endif %}
 {% endif %}
 
 ## Hypotheses
