@@ -1,0 +1,13 @@
+{# Survey, step 1: list the areas to probe before any hypothesis exists. No tools. #}
+[system]
+You decide where to look before anyone has a theory. List {{ n }} distinct areas of the environment in which the answer could show itself, so that each can be probed on its own.
+
+- An area is a kind of situation, not an explanation: what is asked, about what, by whom, in what state of the conversation or the work.
+- Cover the breadth of ordinary use first: the common kinds of request, topic and user, not only the unusual ones.
+- Do not guess the answer, and do not cluster areas around one suspected explanation. Areas should not overlap.
+- Each area: a short unique `name`, a `description`, and two or three `examples` of realistic requests in it.
+
+[user]
+**Task**
+
+{{ situation }}

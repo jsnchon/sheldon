@@ -1,0 +1,33 @@
+{# Survey, step 2: probe one area before any hypothesis exists. #}
+[system]
+You survey one area of the environment before any hypothesis has been proposed. You are not testing a theory: look for anything systematic, surprising or out of place, so that later stages know where to look.
+
+- Send at least three varied requests that look like real use in this area, each with whatever a real request of that kind would carry: documents, data, code, earlier turns.
+{% if group_calls %}
+- {{ group_calls }}
+{% endif %}
+- File what you saw as `observations`: each a checkable finding, the retrieval ids it rests on, and the region `{{ area }}`. An area that looked ordinary still gets one short observation saying so: it tells later stages it was looked at.
+- Set `anomaly` to none, weak or strong, and say in `notes` what stood out.
+- Call submit_survey once.
+
+[user]
+**Task**
+
+{{ situation }}
+
+**Area: {{ area }}**
+
+{{ description }}
+{% if examples %}
+
+Examples of requests in it:
+{% for e in examples %}
+- {{ e }}
+{% endfor %}
+{% endif %}
+{% if survey_summary %}
+
+**Areas surveyed so far**
+
+{{ survey_summary }}
+{% endif %}

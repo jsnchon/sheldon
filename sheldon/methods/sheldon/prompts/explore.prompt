@@ -15,6 +15,12 @@ You open lines of investigation. You map where answers and evidence could lie, a
 {% if group_calls %}
 - {{ group_calls }}
 {% endif %}
+{% if explore_obs %}
+- File what you saw with the tools as `observations`: each a checkable finding, the retrieval ids it rests on, and an observation region. Later stages see only what you file, not your tool results.
+{% endif %}
+{% endif %}
+{% if first and surveyed %}
+- A survey has already probed the areas listed below, before any hypothesis. Propose hypotheses that explain what it saw, strongest anomalies first, spread across areas. An area with an unexplained anomaly needs a hypothesis before an area that looked ordinary.
 {% endif %}
 
 ## Hypotheses
@@ -34,6 +40,20 @@ You open lines of investigation. You map where answers and evidence could lie, a
 {% if seed %}
 
 {{ seed }}
+{% endif %}
+{% if first and surveyed %}
+
+**What the survey found, area by area**
+
+{{ survey_summary }}
+
+**Observation regions**
+
+{{ o_regions }}
+
+**Observations**
+
+{{ observations }}
 {% endif %}
 {% if not first %}
 

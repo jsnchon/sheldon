@@ -20,7 +20,7 @@ from typing import Any
 from sheldon.core.registry import methods
 from sheldon.core.types import Prediction, RunContext, Task, Usage
 from sheldon.methods.base import Method, answer_from_text, timer
-from sheldon.methods.sheldon import candidate_analysis, resume, stages
+from sheldon.methods.sheldon import candidate_analysis, resume, stages, survey
 from sheldon.methods.sheldon.run import Run, staged
 from sheldon.methods.sheldon.state import PENDING
 
@@ -118,6 +118,8 @@ class Sheldon(Method):
             if not done:
                 usage += await stages.plan(run)
                 await candidate_analysis.measure_seed(run)
+                if self.param("survey", False):
+                    usage += await survey.run(run)
             cap = ctx.budget.max_rounds or int(self.param("rounds", 6))
             round_costs: list[float] = []
             for round_i in range(done + 1, done + cap + 1):
