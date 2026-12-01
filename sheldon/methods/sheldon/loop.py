@@ -74,19 +74,33 @@ async def round_staged(run: Run) -> tuple[Usage, bool]:
         asked = await staged(run, stages.merge_step(run, spaces))
         usage += asked.usage
         stages.apply_merge(run, asked.parsed, spaces)
+    # D: the axes a new hypothesis should go to, as they stood before this explore.
+    targets = run.state.target_axes("h") if run.state.axis_names("h") else []
     asked = await staged(run, stages.explore_step(run))
     usage += asked.usage
-    stages.apply_explore(run, asked.parsed, asked.retrievals)
-    if stages.select_needed(run):
+    explored = stages.apply_explore(run, asked.parsed, asked.retrievals)
+    usage += await stages.fill_untried(run, list(explored.get("added") or []), targets)
+    if run.param("screen", False):
+        # C: screen every new hypothesis, then test only the best `deep_k` in depth.
+        new = [h.id for h in run.state.of(PENDING) if h.screened != run.round]
+        if not new:
+            return usage, False
+        usage += await candidate_analysis.screen_all(run, new)
+        chosen = candidate_analysis.choose_deep(run, new)
+        usage += await candidate_analysis.run_all(run, chosen, after_screen=True)
+    elif stages.select_needed(run):
         asked = await staged(run, stages.select_step(run))
         usage += asked.usage
         chosen = stages.apply_select(run, asked.parsed)
+        chosen = chosen or stages.resumed_targets(run)
+        if not chosen:
+            return usage, False
+        usage += await candidate_analysis.run_all(run, chosen)
     else:
-        chosen = [h.id for h in run.state.of(PENDING)]
-    chosen = chosen or stages.resumed_targets(run)
-    if not chosen:
-        return usage, False
-    usage += await candidate_analysis.run_all(run, chosen)
+        chosen = [h.id for h in run.state.of(PENDING)] or stages.resumed_targets(run)
+        if not chosen:
+            return usage, False
+        usage += await candidate_analysis.run_all(run, chosen)
     asked = await staged(run, stages.comparative_analysis_step(run))
     usage += asked.usage
     stages.apply_comparative_analysis(run, asked.parsed, asked.retrievals)
@@ -106,6 +120,8 @@ class Sheldon(Method):
         mode = str(self.param("mode", "staged"))
         if mode not in ("staged", "session"):
             raise ValueError(f"sheldon: unknown mode {mode!r}; use staged or session")
+        if mode == "session" and (self.param("screen", False) or self.param("fixed_h_axes", None)):
+            raise ValueError("sheldon: `screen` and `fixed_h_axes` run in mode=staged only")
         run = Run(ctx=ctx, task=task, param=self.param)
         usage = Usage()
         stop = "max_rounds"
@@ -120,6 +136,7 @@ class Sheldon(Method):
                 await candidate_analysis.measure_seed(run)
                 if self.param("survey", False):
                     usage += await survey.run(run)
+                stages.seed_fixed_axes(run)
             cap = ctx.budget.max_rounds or int(self.param("rounds", 6))
             round_costs: list[float] = []
             for round_i in range(done + 1, done + cap + 1):

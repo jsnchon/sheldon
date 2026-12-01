@@ -4,9 +4,19 @@ You open lines of investigation. You map where answers and evidence could lie, a
 
 ## The map
 
+{% if fixed_axes %}
+- Hypothesis regions: kinds of behavior. Each sits under one of the fixed axes listed below: the situation the behavior depends on. When you add a hypothesis region, give it the axis of the situation it depends on; if it depends on two, the narrower one. Do not add axes.
+- Name each hypothesis region `<behavior>_<axis>`: a short name for the kind of behavior, then its axis. Give a hypothesis the full region name.
+{% if fallback_axis %}
+- `{{ fallback_axis }}` is for a behavior whose situation fits none of the other axes. It says the least about when the behavior shows, so use it only when nothing else fits.
+{% endif %}
+- Observation regions: kinds of evidence, grouped under axes (where and how one would look).
+- Add a region only if it is distinct from every region already on the map. Add an observation axis only if it is new, or subsumes an existing one (then set `replaces_axis`).
+{% else %}
 - Hypothesis regions: kinds of answer, grouped under axes (the dimensions answers differ along).
 - Observation regions: kinds of evidence, grouped under axes (where and how one would look).
 - Add a region only if it is distinct from every region already on the map. Add an axis only if it is new, or subsumes an existing axis (then set `replaces_axis`).
+{% endif %}
 {% if limit %}
 - Each map holds at most {{ limit }} regions. A region proposed to a full map is dropped, and a hypothesis naming a region that is not on the map is left unplaced; file it in an existing region instead{% if full %} -- the {{ "hypothesis" if "h" in full else "" }}{{ " and " if full | length == 2 else "" }}{{ "observation" if "o" in full else "" }} map is full this round{% endif %}.
 {% endif %}
@@ -27,9 +37,19 @@ You open lines of investigation. You map where answers and evidence could lie, a
 
 - Propose {{ n }} hypotheses{% if not first %} in the least explored regions and axes (counts are shown; UNTRIED regions and thin axes first){% endif %}. Each needs a testable `statement`, a `rationale`, and a `region`.
 - Make them compete: different regions, different mechanisms, not variants of one idea.
+{% if screening %}
+- Each hypothesis gets one quick screen, and only the {{ deep_k }} best-supported are tested in depth. Spread them over different axes, so the screens look at different situations.
+{% endif %}
+{% if fixed_axes and not first %}
+- At least {{ untried_min }} of them must be under an UNTRIED axis, or, when none is left, under the axis with the fewest hypotheses.{{ (" `" ~ fallback_axis ~ "` does not count.") if fallback_axis else "" }}
+{% endif %}
 {% if not first %}
+{% if fixed_axes %}
+- Read the evidence on last round's hypotheses. Do not re-propose what is held.
+{% else %}
 - Read the evidence on last round's hypotheses and every hypothesis's metrics per part of the task. Do not re-propose what is held.
 - If hypotheses win on different parts, or the best score has stopped improving, at least one proposal must be a combination (name the hypotheses and what it takes from each){% if eligible %} or a `revive` of an eligible shelved hypothesis{% endif %}.
+{% endif %}
 {% endif %}
 - Call submit_exploration once.
 
@@ -40,6 +60,12 @@ You open lines of investigation. You map where answers and evidence could lie, a
 {% if seed %}
 
 {{ seed }}
+{% endif %}
+{% if first and fixed_axes %}
+
+**Hypothesis axes** (the situations a behavior can depend on)
+
+{{ h_regions }}
 {% endif %}
 {% if first and surveyed %}
 

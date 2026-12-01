@@ -163,7 +163,12 @@ class Run:
                 "group_calls": GROUP_CALLS if self.param("group_tool_calls", False) else "",
                 "explore_obs": bool(self.param("explore_observations", False)),
                 "behavior_first": BEHAVIOR_FIRST if self.param("rank_behavior_first", False) else "",
-                "surveyed": bool(self.survey), "survey_summary": self.survey_summary()}
+                "surveyed": bool(self.survey), "survey_summary": self.survey_summary(),
+                # C (`screen`) and D (`fixed_h_axes`): unset, every prompt renders as before.
+                "screening": bool(self.param("screen", False)), "deep_k": int(self.param("deep_k", 2)),
+                "fixed_axes": bool(self.state.fixed_axes.get("h")),
+                "fallback_axis": self.state.fallback_axis.get("h", ""),
+                "untried_min": int(self.param("untried_min", 1))}
 
     def survey_summary(self) -> str:
         """One line per surveyed area: its name, whether anything stood out, and what."""

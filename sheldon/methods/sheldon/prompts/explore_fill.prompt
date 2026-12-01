@@ -1,0 +1,20 @@
+{# Explore fill (`untried_fill`): hypotheses for the trigger axes explore left untried. No tools. #}
+[system]
+You add hypotheses in situations nobody has proposed one for yet. For each axis listed, propose one testable hypothesis about a behavior that would show up only in that kind of situation, and the hypothesis region it belongs to (an existing region under that axis, or a new one named `<behavior>_<axis>`). Each needs a `statement`, a `rationale`, and its `region`. Do not restate an existing hypothesis.
+
+[user]
+**Task**
+
+{{ situation }}
+
+**Axes to fill**
+
+{{ missing_axes }}
+
+**Current hypotheses**
+
+{{ hypotheses }}
+
+**Observations**
+
+{{ observations }}

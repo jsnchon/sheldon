@@ -21,6 +21,8 @@ from sheldon.methods.retrievals import has_retrievals, render_retrievals
 from sheldon.methods.sheldon.prompts import render
 from sheldon.methods.sheldon.run import Run, Step
 from sheldon.methods.sheldon.schemas import (
+    EXPLORATION_DESC,
+    EXPLORATION_OBS_DESC,
     SUBMIT_EVIDENCE,
     SUBMIT_EXPLORATION,
     SUBMIT_EXPLORATION_OBS,
@@ -29,6 +31,7 @@ from sheldon.methods.sheldon.schemas import (
     SUBMIT_REVISION,
     SUBMIT_SELECTION,
     EvidenceOut,
+    ExploreFillOut,
     ExploreObsOut,
     ExploreOut,
     FinalOut,
@@ -37,8 +40,10 @@ from sheldon.methods.sheldon.schemas import (
     PlanOut,
     ReviseOut,
     SelectOut,
+    with_fixed_axes,
 )
-from sheldon.methods.sheldon.state import PENDING, SHELVED, TESTED
+from sheldon.methods.sheldon.state import PENDING, SHELVED, TESTED, _key
+from sheldon.methods.stage import submit_tool
 
 # -- plan ---------------------------------------------------------------------
 
@@ -130,17 +135,109 @@ def explore_step(run: Run) -> Step:
                            if h not in eligible(run)),
     )
     obs = bool(run.param("explore_observations", False))
-    return Step("explore", ctx, ExploreObsOut if obs else ExploreOut,
-                SUBMIT_EXPLORATION_OBS if obs else SUBMIT_EXPLORATION, "explore",
-                steps=int(run.param("explore_probe_calls", 8)))
+    schema, tool = (ExploreObsOut, SUBMIT_EXPLORATION_OBS) if obs else (ExploreOut, SUBMIT_EXPLORATION)
+    if s.axis_names("h"):
+        # D: the hypothesis axes are fixed; the model sees them as an enum.
+        schema = with_fixed_axes(schema, tuple(s.axis_names("h")), s.fallback_axis.get("h", ""))
+        tool = submit_tool("submit_exploration", EXPLORATION_OBS_DESC if obs else EXPLORATION_DESC, schema)
+    return Step("explore", ctx, schema, tool, "explore", steps=int(run.param("explore_probe_calls", 8)))
+
+
+def seed_fixed_axes(run: Run) -> None:
+    """D (`fixed_h_axes`): fix the hypothesis map's axes before round 1. No
+    region is made here: explore names the behaviors, each under one axis."""
+    axes = []
+    for a in run.param("fixed_h_axes", None) or []:
+        a = {"name": a} if isinstance(a, str) else dict(a)
+        name = str(a.get("name", "")).strip()
+        if name and name not in [x["name"] for x in axes]:
+            axes.append({"name": name, "description": str(a.get("description", "")).strip()})
+    if not axes:
+        return
+    run.state.fixed_axes["h"] = axes
+    fallback = str(run.param("fallback_h_axis", "") or "").strip()
+    if fallback:
+        if fallback not in [a["name"] for a in axes]:
+            raise ValueError(f"sheldon: fallback_h_axis {fallback!r} is not one of fixed_h_axes")
+        run.state.fallback_axis["h"] = fallback
+    run.ctx.trace.log("axes.fixed", space="h", axes=[a["name"] for a in axes], fallback=fallback)
+
+
+def _file_fixed(run: Run, region_drafts: list[Any], hypothesis_drafts: list[Any]) -> dict[str, list]:
+    """Hypothesis regions and hypotheses on a map with fixed axes. Names are
+    taken as written. A region on an axis off the list, or whose name is taken
+    under another axis, is refused, and so are this answer's hypotheses citing
+    it: filing them under the existing region would give them the wrong axis."""
+    s, r = run.state, run.round
+    out: dict[str, list] = {"added": [], "duplicates": [], "regions_added": [], "regions_folded": [],
+                            "regions_refused_full": [], "regions_refused_axis": [],
+                            "regions_refused_duplicate": [], "rejected_region": []}
+    refused: set[str] = set()
+    for d in region_drafts:
+        verdict = s.add_region("h", d.axis, d.name, d.description, r)
+        label = f"h: {d.name}"
+        if verdict == "added":
+            out["regions_added"].append(label)
+        elif verdict == "folded":
+            out["regions_folded"].append(label)
+        elif verdict == "full":
+            out["regions_refused_full"].append(label)
+        elif verdict == "refused_axis":
+            out["regions_refused_axis"].append(f"{d.name} (axis {d.axis!r})")
+            refused.add(_key(d.name))
+        elif verdict == "duplicate":
+            out["regions_refused_duplicate"].append(f"{d.name} (axis {d.axis!r})")
+            refused.add(_key(d.name))
+    for d in hypothesis_drafts:
+        live = s.resolve_region("h", d.region)
+        if not d.statement.strip():
+            continue
+        if _key(d.region) in refused or live not in s.h_regions:
+            out["rejected_region"].append({"statement": d.statement[:200], "region": d.region})
+            continue
+        h = s.add(d.statement, d.rationale, live, r)
+        (out["added"] if h else out["duplicates"]).append(h.id if h else d.statement[:80])
+    return out
+
+
+async def fill_untried(run: Run, added: list[str], targets: list[str]) -> Usage:
+    """P6 (`untried_fill`): if this round's explore put fewer than `untried_min`
+    new hypotheses under the axes that had none (else the thinnest), one
+    tool-free call asks for one hypothesis under each missing axis. Once: a
+    miss here leaves the round with what it has."""
+    s = run.state
+    need = int(run.param("untried_min", 1))
+    if not (run.param("untried_fill", False) and s.axis_names("h") and run.round > 1 and targets and need > 0):
+        return Usage()
+    covered = {s.axis_of(hid) for hid in added} & set(targets)
+    hits = sum(1 for hid in added if s.axis_of(hid) in targets)
+    if hits >= need or not run.ctx.budget.ok():
+        return Usage()
+    desc = {a["name"]: a.get("description", "") for a in s.fixed_axes["h"]}
+    missing = [a for a in targets if a not in covered][:need - hits]
+    prompt = render("explore_fill", **run.base_context(),
+                    missing_axes="\n".join(f"- `{a}`: {desc.get(a, '')}".rstrip(": ") for a in missing),
+                    hypotheses=s.render_hypotheses(), observations=s.render_observations())
+    schema = with_fixed_axes(ExploreFillOut, tuple(s.axis_names("h")), s.fallback_axis.get("h", ""))
+    effort = run.param("explore_fill_effort", run.param("explore_effort", None)) or None
+    res = await run.ctx.llm.complete(prompt.user, system=prompt.system, schema=schema,
+                                     tag="explore.fill", effort=effort)
+    run.ctx.budget.charge(res.usage)
+    filed = _file_fixed(run, list(getattr(res.parsed, "hypothesis_regions", []) or []),
+                        list(getattr(res.parsed, "hypotheses", []) or []))
+    run.ctx.trace.log("explore.fill", round=run.round, missing=missing, **filed)
+    return res.usage
 
 
 def apply_explore(run: Run, out: ExploreOut | None, retrievals: list[Retrieval]) -> dict[str, Any]:
     s, r = run.state, run.round
     out = out or ExploreOut()
+    fixed = bool(s.axis_names("h"))
     regions: dict[str, list[str]] = {"added": [], "folded": [], "full": []}
     replaced = []
-    for space, drafts in (("h", out.hypothesis_regions), ("o", out.observation_regions)):
+    spaces = (("o", out.observation_regions),) if fixed else (("h", out.hypothesis_regions),
+                                                               ("o", out.observation_regions))
+    for space, drafts in spaces:
         for d in drafts:
             if d.replaces_axis.strip() and d.axis.strip():
                 if s.replace_axis(space, d.replaces_axis, d.axis):
@@ -149,7 +246,15 @@ def apply_explore(run: Run, out: ExploreOut | None, retrievals: list[Retrieval])
             if verdict in regions:
                 regions[verdict].append(f"{space}: {d.name}")
     added, dupes = [], []
-    for d in out.hypotheses:
+    extra: dict[str, list] = {}
+    if fixed:
+        # D: hypothesis regions and hypotheses go through the fixed-axes rules.
+        filed_h = _file_fixed(run, list(out.hypothesis_regions), list(out.hypotheses))
+        added, dupes = filed_h.pop("added"), filed_h.pop("duplicates")
+        for key in ("regions_added", "regions_folded", "regions_refused_full"):
+            regions[key.removeprefix("regions_").replace("refused_", "")] += filed_h.pop(key)
+        extra = filed_h
+    for d in ([] if fixed else out.hypotheses):
         h = s.add(d.statement, d.rationale, d.region, r)
         (added if h else dupes).append(h.id if h else d.statement[:80])
     # `explore_observations`: what explore saw with the tools is filed, after
@@ -169,7 +274,7 @@ def apply_explore(run: Run, out: ExploreOut | None, retrievals: list[Retrieval])
     result = dict(round=r, added=added, duplicates=dupes, revived=revived, revive_refused=refused,
                   regions_added=regions["added"], regions_folded=regions["folded"],
                   regions_refused_full=regions["full"], axes_replaced=replaced, observations=observed,
-                  unplaced={space: s.unplaced(space) for space in ("h", "o")})
+                  unplaced={space: s.unplaced(space) for space in ("h", "o")}, **extra)
     run.ctx.trace.log("explore.done", **result)
     return result
 
@@ -179,7 +284,10 @@ def apply_explore(run: Run, out: ExploreOut | None, retrievals: list[Retrieval])
 
 def select_needed(run: Run) -> bool:
     """Round 1 tests everything explore opened; later rounds choose only when
-    there are more candidates than slots. Kept hypotheses never take a slot."""
+    there are more candidates than slots. Kept hypotheses never take a slot.
+    With `screen` on, screening and `deep_k` choose instead."""
+    if run.param("screen", False):
+        return False
     return run.round > 1 and len(run.state.of(PENDING)) > int(run.param("select_k", 5))
 
 
@@ -206,7 +314,7 @@ def apply_select(run: Run, out: SelectOut | None) -> list[str]:
         chosen, by = [h.id for h in sorted(pending, key=lambda h: -h.born)][:k], "fallback"
     for h in pending:
         if h.id not in chosen:
-            s.shelve(h, f"not selected in round {run.round}", run.round)
+            s.shelve(h, f"not selected in round {run.round}", run.round, by="select")
     run.ctx.trace.log("select.done", round=run.round, chosen=chosen, by=by,
                       reasoning=(out.reasoning if out else "")[:600])
     return chosen
@@ -306,14 +414,14 @@ def apply_exploit(run: Run, out: ReviseOut | None) -> dict[str, list[str]]:
                 kind = "keep"
             elif leader is None or leader.id != h.id:
                 # The leader stays live beside its refinement, which has to beat it.
-                s.shelve(h, f"refined into {child.id}", r)
+                s.shelve(h, f"refined into {child.id}", r, by="refined")
         elif kind == "shelve" and s.leader() is not None and s.leader().id == h.id:
             # The run's best stays live: shelving it leaves the next round
             # nothing to build on.
             kind = "keep"
             run.ctx.trace.log("exploit.kept_leader", round=r, hypothesis=h.id, rationale=op.rationale[:300])
         elif kind == "shelve":
-            s.shelve(h, op.rationale or "shelved by revise", r)
+            s.shelve(h, op.rationale or "shelved by revise", r, by="exploit")
         done[kind].append(h.id)
     done["keep"] += [h.id for h in s.of(TESTED) if h.id not in decided]
     run.ctx.trace.log("exploit.done", round=r, **done)

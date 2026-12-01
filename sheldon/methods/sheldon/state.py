@@ -61,6 +61,10 @@ class Hypothesis:
     metrics: dict[str, float] = field(default_factory=dict)
     #: what the local loop reported, in its own words
     notes: str = ""
+    #: `screen`: the round of its quick first test, 0 if never screened
+    screened: int = 0
+    #: what shelved it: screen, select, exploit, superseded, refined ("" = other)
+    shelved_by: str = ""
 
     @property
     def best(self) -> float | None:
@@ -100,6 +104,11 @@ class State:
         self.seed_score: float | None = None
         #: round -> ids of the hypotheses whose local test ended in it
         self.tested_by_round: dict[int, list[str]] = {}
+        #: `fixed_h_axes`: space -> the only axes its regions may use, in order,
+        #: each {name, description}. Unset spaces keep a free map.
+        self.fixed_axes: dict[str, list[dict[str, str]]] = {}
+        #: space -> the catch-all fixed axis: never UNTRIED, never a coverage target
+        self.fallback_axis: dict[str, str] = {}
 
     # -- regions ---------------------------------------------------------------
 
@@ -109,14 +118,56 @@ class State:
     def full(self, space: str) -> bool:
         return self.region_limit is not None and len(self.regions(space)) >= self.region_limit
 
+    def axis_names(self, space: str) -> list[str]:
+        """The fixed axes of a space, in order; empty for a free map."""
+        return [a["name"] for a in self.fixed_axes.get(space) or []]
+
+    def axis_counts(self, space: str = "h") -> dict[str, int]:
+        """Hypotheses per fixed axis (by their region's axis), every axis listed."""
+        counts = dict.fromkeys(self.axis_names(space), 0)
+        if space == "h":
+            for h in self.hypotheses.values():
+                r = self.h_regions.get(h.region)
+                if r is not None and r.axis in counts:
+                    counts[r.axis] += 1
+        return counts
+
+    def target_axes(self, space: str = "h") -> list[str]:
+        """The fixed axes a new hypothesis should go to: those with no hypothesis
+        yet, else those with the fewest. The fallback axis is never a target."""
+        fallback = self.fallback_axis.get(space, "")
+        counts = {a: n for a, n in self.axis_counts(space).items() if a != fallback}
+        if not counts:
+            return []
+        low = min(counts.values())
+        return [a for a, n in counts.items() if n == low]
+
+    def axis_of(self, hid: str) -> str:
+        h = self.hypotheses.get(hid)
+        r = self.h_regions.get(h.region) if h is not None else None
+        return r.axis if r is not None else ""
+
     def add_region(self, space: str, axis: str, name: str, description: str = "",
                    round_i: int = 0) -> str:
         """Add a region. Returns `added`, `folded` (one of that name exists --
         the name is the identity, a near-duplicate folds), `full` (the map is
-        at `region_limit`; only a merge makes room), or `empty`."""
+        at `region_limit`; only a merge makes room), or `empty`. On a map with
+        fixed axes also `refused_axis` (an axis not on the list) and `duplicate`
+        (the name is taken by a region under another axis)."""
         if not name.strip():
             return "empty"
-        if self.resolve_region(space, name) in self.regions(space):
+        fixed = self.axis_names(space)
+        if fixed and axis.strip() not in fixed:
+            self.region_log.append({"round": round_i, "op": "refuse_axis", "space": space,
+                                    "name": name.strip(), "axis": axis.strip()})
+            return "refused_axis"
+        live = self.resolve_region(space, name)
+        if live in self.regions(space):
+            if fixed and self.regions(space)[live].axis != axis.strip():
+                self.region_log.append({"round": round_i, "op": "refuse_duplicate", "space": space,
+                                        "name": name.strip(), "axis": axis.strip(),
+                                        "taken_by": self.regions(space)[live].axis})
+                return "duplicate"
             return "folded"
         if self.full(space):
             self.region_log.append({"round": round_i, "op": "refuse", "space": space, "name": name.strip()})
@@ -145,6 +196,12 @@ class State:
             live.append(target)  # an existing target absorbs the members
         if len(live) < 2:
             return False, "a merge needs two or more distinct regions"
+        if self.axis_names(space):
+            # Fixed axes: a merge across two of them would lose what each region's
+            # behavior depends on, so it stays within one axis and keeps it.
+            axes = {regions[m].axis for m in live}
+            if len(axes) > 1 or (axis.strip() and axis.strip() not in axes):
+                return False, "fixed axes: merge regions only within one axis, and keep that axis"
         name = target if target in regions else name
         origin: list[str] = []
         for m in live:
@@ -173,6 +230,8 @@ class State:
 
     def replace_axis(self, space: str, old: str, new: str) -> int:
         """A superset axis absorbs an old one: its regions move under it."""
+        if self.axis_names(space):
+            return 0  # fixed axes are not replaced
         moved = 0
         for r in self.regions(space).values():
             if _key(r.axis) == _key(old):
@@ -202,6 +261,8 @@ class State:
         live = self.resolve_region(space, name)
         if live in self.regions(space):
             return live
+        if self.axis_names(space):
+            return ""  # a fixed map opens no region under `general`
         return name.strip() if self.add_region(space, "general", name, "", round_i) == "added" else ""
 
     def unplaced(self, space: str) -> list[str]:
@@ -234,8 +295,10 @@ class State:
         """A sibling that inherits the region; the parent is left as it was."""
         return self.add(statement, rationale, h.region, round_i, parent=h.id)
 
-    def shelve(self, h: Hypothesis, reason: str, round_i: int) -> None:
+    def shelve(self, h: Hypothesis, reason: str, round_i: int, by: str = "") -> None:
         h.status, h.reason, h.touched = SHELVED, reason, round_i
+        if by:
+            h.shelved_by = by
 
     def revive(self, h: Hypothesis, round_i: int) -> None:
         h.status, h.touched = PENDING, round_i
@@ -345,22 +408,41 @@ class State:
 
     def render_regions(self, space: str) -> str:
         regions = self.regions(space)
-        if not regions:
+        fixed = self.fixed_axes.get(space) or []
+        if not regions and not fixed:
             return "(no regions declared)"
         by_axis: dict[str, list[Region]] = {}
         for r in regions.values():
             by_axis.setdefault(r.axis, []).append(r)
         lines = [self.render_fill(space)]
+        if fixed:
+            # Every fixed axis is listed, the empty ones too: that is what shows
+            # explore the situations nobody has proposed a behavior for.
+            fallback = self.fallback_axis.get(space, "")
+            counts = self.axis_counts(space)
+            for a in fixed:
+                rs = by_axis.pop(a["name"], [])
+                desc = f": {a['description']}" if a.get("description") else ""
+                if a["name"] == fallback:
+                    stats = self._axis_stats(space, rs) if rs else "no regions"
+                elif counts.get(a["name"], 0) == 0:
+                    stats = f"{self._axis_stats(space, rs)}; UNTRIED" if rs else "UNTRIED"
+                else:
+                    stats = self._axis_stats(space, rs)
+                lines.append(f"- axis `{a['name']}`{desc}  [{stats}]")
+                lines += [self._render_region(space, r) for r in rs]
         for axis, rs in by_axis.items():
             lines.append(f"- axis `{axis}`  [{self._axis_stats(space, rs)}]")
-            for r in rs:
-                origin = (f"  (merged from {', '.join(f'`{m}`' for m in r.merged_from)} in round {r.round})"
-                          if r.merged_from else "")
-                lines.append(f"  - `{r.name}`: {r.description}  [{self._region_stats(space, r.name)}]{origin}")
+            lines += [self._render_region(space, r) for r in rs]
         unplaced = self.unplaced(space)
         if unplaced:
             lines.append("- refused at the cap, their items unplaced: " + ", ".join(f"`{n}`" for n in unplaced))
         return "\n".join(lines)
+
+    def _render_region(self, space: str, r: Region) -> str:
+        origin = (f"  (merged from {', '.join(f'`{m}`' for m in r.merged_from)} in round {r.round})"
+                  if r.merged_from else "")
+        return f"  - `{r.name}`: {r.description}  [{self._region_stats(space, r.name)}]{origin}"
 
     def render_fill(self, space: str) -> str:
         n = len(self.regions(space))
@@ -391,6 +473,8 @@ class State:
     def render_hypothesis(self, h: Hypothesis) -> str:
         sup, ref = self.counts(h.id)
         where = f"region `{h.region}`" if h.region else "unplaced"
+        if self.axis_names("h") and self.axis_of(h.id):
+            where += f", trigger `{self.axis_of(h.id)}`"
         lines = [f"- [{h.id}] {h.statement}  ({h.status}, {where})"]
         if h.rationale:
             lines.append(f"  - rationale: {h.rationale}")
@@ -400,6 +484,12 @@ class State:
             lines.append(f"  - scores: {', '.join(f'{s:.4g}' for s in h.scores)} (best {h.best:.4g})")
         if sup or ref:
             lines.append(f"  - evidence: {sup} supporting, {ref} refuting")
+        if h.screened:
+            ss = sum(1 for o in self.observations.values() if o.origin == "screen"
+                     and o.verdicts.get(h.id, {}).get("relation") == "supports")
+            sr = sum(1 for o in self.observations.values() if o.origin == "screen"
+                     and o.verdicts.get(h.id, {}).get("relation") == "refutes")
+            lines.append(f"  - screen (round {h.screened}): {ss} supporting, {sr} refuting")
         if h.metrics:
             shown = ", ".join(f"{k}={v:.4g}" for k, v in sorted(h.metrics.items()))
             lines.append(f"  - metrics of its best artifact: {shown}")
@@ -486,6 +576,8 @@ class State:
             # would come back empty and a resumed run would open blind to the
             # round it is answering.
             "tested_by_round": {str(k): v for k, v in self.tested_by_round.items()},
+            "fixed_axes": {k: [dict(a) for a in v] for k, v in self.fixed_axes.items()},
+            "fallback_axis": dict(self.fallback_axis),
         }
 
     @classmethod
@@ -516,4 +608,6 @@ class State:
         s.best_by_round = list(snap.get("best_by_round") or [])
         s.obs_by_round = list(snap.get("obs_by_round") or [])
         s.tested_by_round = {int(k): list(v) for k, v in (snap.get("tested_by_round") or {}).items()}
+        s.fixed_axes = {str(k): [dict(a) for a in (v or [])] for k, v in (snap.get("fixed_axes") or {}).items()}
+        s.fallback_axis = {str(k): str(v) for k, v in (snap.get("fallback_axis") or {}).items()}
         return s

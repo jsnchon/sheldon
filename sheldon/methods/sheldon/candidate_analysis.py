@@ -28,18 +28,26 @@ from typing import Any
 from sheldon.core.probes import Probe, ProbeResult, ProbeSet
 from sheldon.core.types import Usage
 from sheldon.methods.sheldon.run import Run, Step, staged
-from sheldon.methods.sheldon.schemas import SUBMIT_LOCAL, LocalOut
+from sheldon.methods.sheldon.schemas import SUBMIT_LOCAL, SUBMIT_SCREEN, LocalOut, ScreenOut
 from sheldon.methods.sheldon.stages import file_observations
 from sheldon.methods.sheldon.state import Hypothesis
 
 
-async def run_all(run: Run, hids: list[str]) -> Usage:
-    """Every chosen hypothesis at once; each writes only its own files."""
+async def run_all(run: Run, hids: list[str], after_screen: bool = False) -> Usage:
+    """Every chosen hypothesis at once; each writes only its own files.
+    `after_screen`: each continues from its screen, which was iteration 1."""
     hs = [run.state.hypotheses[h] for h in hids if h in run.state.hypotheses]
+
+    def go(h: Hypothesis) -> Any:
+        if not after_screen:
+            return one(run, h)
+        return one(run, h, start=2, previous=[{"iteration": 1, "score": None, "file_path": "",
+                                               "notes": h.notes or "quick screen"}])
+
     if run.param("candidate_analysis_concurrent", True):
-        results = await asyncio.gather(*(one(run, h) for h in hs))
+        results = await asyncio.gather(*(go(h) for h in hs))
     else:
-        results = [await one(run, h) for h in hs]
+        results = [await go(h) for h in hs]
     usage = Usage()
     for u in results:
         usage += u
@@ -141,7 +149,7 @@ def _consolidate(run: Run, root: Hypothesis, head: Hypothesis) -> None:
     keep = max(scored, key=lambda x: x.best) if scored else head
     for x in line:
         if x.id != keep.id and x.status != "shelved":
-            s.shelve(x, f"superseded in its local loop by {keep.id}", run.round)
+            s.shelve(x, f"superseded in its local loop by {keep.id}", run.round, by="superseded")
     if keep.status == "shelved":
         s.tested(keep, run.round)
 
@@ -231,13 +239,14 @@ def _scores(run: Run, retrievals: list[Any], file_path: str) -> list[tuple[float
     return out
 
 
-async def one(run: Run, h: Hypothesis) -> Usage:
+async def one(run: Run, h: Hypothesis, start: int = 1, previous: list[dict[str, Any]] | None = None) -> Usage:
     ctx, s = run.ctx, run.state
     scored = run.scored()
     cap = max(1, int(run.param("candidate_analysis_max_evals", 3)))
     patience = max(1, int(run.param("candidate_analysis_patience", 2)))
     usage = Usage()
-    previous: list[dict[str, Any]] = []
+    # `start` > 1: the loop continues a screen (C), which counts as iteration 1.
+    previous = list(previous or [])
     evals, stale, stop = 0, 0, "max_iterations"
     current = h
     repair = h.repair
@@ -245,7 +254,7 @@ async def one(run: Run, h: Hypothesis) -> Usage:
     # What this loop has to beat: the best of the claim and everything it was
     # refined from, so a revision is compared with its parent, not with nothing.
     best = s.lineage_best(h)
-    for i in range(1, cap + 1):
+    for i in range(start, cap + 1):
         if not ctx.budget.ok():
             stop = "budget"
             break
@@ -267,7 +276,8 @@ async def one(run: Run, h: Hypothesis) -> Usage:
             dict(run.base_context(), scored=scored, evaluator=run.objective(), iteration=i,
                  max_iterations=cap, artifact_path=target, base_artifact=base, repair=repair,
                  hypothesis_id=current.id, hypothesis=s.render_hypothesis(current),
-                 base_from=base_from, o_regions=s.render_regions("o"), previous=previous),
+                 base_from=base_from, o_regions=s.render_regions("o"), previous=previous,
+                 screened=start > 1),
             LocalOut, SUBMIT_LOCAL, f"candidate_analysis.{current.id}.{i}",
             steps=int(run.param("candidate_analysis_probe_calls", 12)),
         )
@@ -348,3 +358,74 @@ async def one(run: Run, h: Hypothesis) -> Usage:
     ctx.trace.log("candidate_analysis.done", round=run.round, hypothesis=h.id, final=current.id, stop=stop,
                   iterations=len(previous), evals=evals, best=best, seed=s.seed_score)
     return usage
+
+
+# -- screening (C) -------------------------------------------------------------
+
+
+async def screen_one(run: Run, h: Hypothesis) -> Usage:
+    """`screen`: one quick, targeted first test of `h`, before any deep test.
+
+    Tagged `screen.<id>`, so `screen_probe_calls` and `screen_effort` apply.
+    What it files is evidence on `h` like any other, and `tested()` puts `h` in
+    this round's evidence, so the next round's explore sees the screen. Makes
+    no call once the budget is spent, and then leaves `h` unscreened."""
+    s = run.state
+    step = Step(
+        "screen",
+        dict(run.base_context(), hypothesis_id=h.id, hypothesis=s.render_hypothesis(h),
+             o_regions=s.render_regions("o")),
+        ScreenOut, SUBMIT_SCREEN, f"screen.{h.id}", steps=int(run.param("screen_probe_calls", 6)),
+    )
+    asked = await staged(run, step)
+    if asked.parsed is None and not asked.retrievals and asked.stopped_by == "budget":
+        return asked.usage
+    out: ScreenOut = asked.parsed or ScreenOut()
+    filed = file_observations(run, out.observations, asked.retrievals, "screen", h.id)
+    h.notes = out.notes.strip()[:600]
+    h.screened = run.round
+    s.tested(h, run.round)
+    rel = [s.observations[o].verdicts.get(h.id, {}).get("relation") for o in filed if o in s.observations]
+    run.ctx.trace.log("screen.done", round=run.round, hypothesis=h.id, observations=filed,
+                      supporting=rel.count("supports"), refuting=rel.count("refutes"),
+                      stopped_by=asked.stopped_by)
+    return asked.usage
+
+
+async def screen_all(run: Run, hids: list[str]) -> Usage:
+    hs = [run.state.hypotheses[h] for h in hids if h in run.state.hypotheses]
+    if run.param("candidate_analysis_concurrent", True):
+        results = await asyncio.gather(*(screen_one(run, h) for h in hs))
+    else:
+        results = [await screen_one(run, h) for h in hs]
+    usage = Usage()
+    for u in results:
+        usage += u
+    return usage
+
+
+def _order(hid: str) -> int:
+    return int(hid[1:]) if hid[1:].isdigit() else 0
+
+
+def choose_deep(run: Run, hids: list[str]) -> list[str]:
+    """The `deep_k` screened hypotheses with the most net support go on to the
+    deep test; the other screened ones are shelved. A harness rule, no model
+    call. Ties: more support, then explore's order. A hypothesis this round did
+    not screen (the budget ran out) is neither chosen nor shelved."""
+    s, k = run.state, max(0, int(run.param("deep_k", 2)))
+    screened = [s.hypotheses[h] for h in hids if h in s.hypotheses and s.hypotheses[h].screened == run.round]
+
+    def key(h: Hypothesis) -> tuple[int, int, int]:
+        sup, ref = s.counts(h.id)
+        return (-(sup - ref), -sup, _order(h.id))
+
+    ranked = sorted(screened, key=key)
+    chosen = [h.id for h in ranked[:k]]
+    scores = {h.id: list(s.counts(h.id)) for h in ranked}
+    for h in ranked[k:]:
+        sup, ref = s.counts(h.id)
+        s.shelve(h, f"screened out in round {run.round}: {sup} supporting, {ref} refuting", run.round, by="screen")
+    run.ctx.trace.log("screen.select", round=run.round, chosen=chosen,
+                      shelved=[h.id for h in ranked[k:]], scores=scores, deep_k=k)
+    return chosen

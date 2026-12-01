@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+from functools import lru_cache
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, create_model
 
 from sheldon.methods.stage import submit_tool
 
@@ -117,6 +118,53 @@ class SurveyAreaOut(BaseModel):
     notes: str = Field(default="", description="One or two sentences on what stood out, if anything")
 
 
+class ScreenOut(BaseModel):
+    """`screen`: one quick, targeted first test of one hypothesis (no revision)."""
+
+    observations: list[ObservationDraft] = Field(
+        default_factory=list,
+        description="What the screen found, each a checkable finding with a verdict on the hypothesis",
+    )
+    notes: str = Field(default="", description="One or two sentences: what you tried and what it showed")
+
+
+class ExploreFillOut(BaseModel):
+    """`untried_fill`: hypotheses for the trigger axes explore left untried."""
+
+    hypothesis_regions: list[RegionDraft] = Field(default_factory=list)
+    hypotheses: list[HypothesisDraft] = Field(default_factory=list)
+
+
+@lru_cache(maxsize=None)
+def with_fixed_axes(base: type[BaseModel], axes: tuple[str, ...], fallback: str = "") -> type[BaseModel]:
+    """`base` (an explore answer) with the hypothesis map's axes fixed to `axes`.
+
+    The enum is only in the JSON schema the model sees: pydantic still reads
+    `axis` as a plain string, so one region on an unknown axis is refused by
+    the harness on its own instead of failing the whole answer.
+    """
+    other = f"; {fallback} only when none fits" if fallback else ""
+    region = create_model(
+        "FixedAxisRegionDraft", __base__=RegionDraft,
+        axis=(str, Field(default="", json_schema_extra={"enum": list(axes)}, description=(
+            "The situation this kind of behavior depends on: one of the fixed hypothesis axes. "
+            f"If it depends on two, the narrower one{other}."))),
+        name=(str, Field(default="", description="<behavior>_<axis>: a short name for the kind of behavior, "
+                                                  "then its axis")),
+    )
+    hypothesis = create_model(
+        "FixedAxisHypothesisDraft", __base__=HypothesisDraft,
+        region=(str, Field(default="", description="The full name of its hypothesis region (<behavior>_<axis>): "
+                                                    "one already on the map, or one you declare in "
+                                                    "hypothesis_regions")),
+    )
+    return create_model(
+        f"{base.__name__}FixedAxes", __base__=base,
+        hypothesis_regions=(list[region], Field(default_factory=list)),
+        hypotheses=(list[hypothesis], Field(default_factory=list)),
+    )
+
+
 class EvidenceOut(BaseModel):
     observations: list[ObservationDraft] = Field(default_factory=list)
     summary: str = ""
@@ -149,6 +197,9 @@ SUBMIT_FINAL = submit_tool("submit_final", "Submit the final answer. Call once, 
 SUBMIT_EXPLORATION_OBS = submit_tool(
     "submit_exploration", "Submit regions, hypotheses and what you observed. Call once, at the end.", ExploreObsOut)
 SUBMIT_SURVEY = submit_tool("submit_survey", "Submit what this area showed. Call once, at the end.", SurveyAreaOut)
+SUBMIT_SCREEN = submit_tool("submit_screen", "Submit what this screen showed. Call once, at the end.", ScreenOut)
+EXPLORATION_DESC = "Submit regions and hypotheses. Call once, at the end."
+EXPLORATION_OBS_DESC = "Submit regions, hypotheses and what you observed. Call once, at the end."
 
 #: every submit tool and its schema, for fixtures that answer by tool name
 SUBMIT_SCHEMAS = {
@@ -160,4 +211,5 @@ SUBMIT_SCHEMAS = {
     "submit_revision": ReviseOut,
     "submit_final": FinalOut,
     "submit_survey": SurveyAreaOut,
+    "submit_screen": ScreenOut,
 }
