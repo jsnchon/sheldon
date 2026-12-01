@@ -91,6 +91,32 @@ class LocalOut(BaseModel):
     done: bool = Field(default=False, description="True when another iteration would not add anything")
 
 
+class ExploreObsOut(ExploreOut):
+    """`explore_observations`: explore also files what it saw with the tools."""
+
+    observations: list[ObservationDraft] = Field(
+        default_factory=list, description="What you saw with the tools, for later stages to build on"
+    )
+
+
+class AreaDraft(BaseModel):
+    name: str = Field(default="", description="Short unique name")
+    description: str = Field(default="", description="What falls in this area")
+    examples: list[str] = Field(default_factory=list, description="Two or three realistic requests in it")
+
+
+class SurveyMapOut(BaseModel):
+    areas: list[AreaDraft] = Field(default_factory=list)
+
+
+class SurveyAreaOut(BaseModel):
+    observations: list[ObservationDraft] = Field(default_factory=list)
+    anomaly: Literal["none", "weak", "strong"] = Field(
+        default="none", description="Whether anything systematic, surprising or out of place showed up"
+    )
+    notes: str = Field(default="", description="One or two sentences on what stood out, if anything")
+
+
 class EvidenceOut(BaseModel):
     observations: list[ObservationDraft] = Field(default_factory=list)
     summary: str = ""
@@ -120,6 +146,9 @@ SUBMIT_LOCAL = submit_tool("submit_local", "Submit this iteration's artifact and
 SUBMIT_EVIDENCE = submit_tool("submit_evidence", "Submit the observations gathered. Call once, at the end.", EvidenceOut)
 SUBMIT_REVISION = submit_tool("submit_revision", "Submit one decision per hypothesis. Call once, at the end.", ReviseOut)
 SUBMIT_FINAL = submit_tool("submit_final", "Submit the final answer. Call once, at the end.", FinalOut)
+SUBMIT_EXPLORATION_OBS = submit_tool(
+    "submit_exploration", "Submit regions, hypotheses and what you observed. Call once, at the end.", ExploreObsOut)
+SUBMIT_SURVEY = submit_tool("submit_survey", "Submit what this area showed. Call once, at the end.", SurveyAreaOut)
 
 #: every submit tool and its schema, for fixtures that answer by tool name
 SUBMIT_SCHEMAS = {
@@ -130,4 +159,5 @@ SUBMIT_SCHEMAS = {
     "submit_evidence": EvidenceOut,
     "submit_revision": ReviseOut,
     "submit_final": FinalOut,
+    "submit_survey": SurveyAreaOut,
 }

@@ -39,6 +39,7 @@ class ToolLoopEngine(Engine):
         max_steps: int | None = None,
         model: str | None = None,
         tag: str = "",
+        effort: str | None = None,
     ) -> EngineResult:
         # `engine_params.model` puts this engine on a model of its own, the way
         # `codex` takes one: `implement_engine: toolloop` with a smaller model is
@@ -47,7 +48,7 @@ class ToolLoopEngine(Engine):
         model = model or self.param("model")
         tools = tool_definitions(ctx, extra_tools)
         if not tools:
-            res = await ctx.llm.complete(prompt, system=system, model=model, tag=tag)
+            res = await ctx.llm.complete(prompt, system=system, model=model, tag=tag, effort=effort)
             ctx.budget.charge(res.usage)
             return EngineResult(
                 text=res.text, usage=res.usage, stopped_by=res.stop_reason, iterations=1
@@ -60,6 +61,7 @@ class ToolLoopEngine(Engine):
             execute=_executor(ctx, steps),
             system=system,
             model=model,
+            effort=effort,
             max_iterations=steps + 1,
             finish=self.param("finish_prompt", FINISH),
             stop_on=stop_on,
@@ -109,4 +111,7 @@ def _executor(ctx: RunContext, steps: int | None = None) -> Any:
             text = f"{text}\n\n{note}"
         return text
 
+    # For `LLM.parallel_tools`: lets `converse` start a turn's probe calls
+    # together while this function still dispatches them one by one.
+    execute.prefetch = ctx.tools.prefetch  # type: ignore[attr-defined]
     return execute

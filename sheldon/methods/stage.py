@@ -234,13 +234,19 @@ async def ask(
     # `<stage>.<sub>...`, falling back to the stage's.
     sub_stage = "_".join(tag.split(".")[:2])
     allowed = int(param(f"{sub_stage}_probe_calls", param(f"{stage}_probe_calls", default_steps)))
+    # `<stage>_effort` (or `<stage>_<sub>_effort`), unset by default: this
+    # stage's reasoning effort instead of the run's. A model that thinks on
+    # every turn spends most of a stage's tokens thinking, and not every stage
+    # needs the run's depth -- a bookkeeping stage can think less so a
+    # searching one can search more. Part of the cache key, like any effort.
+    effort = param(f"{sub_stage}_effort", param(f"{stage}_effort", None)) or None
     bare = prompt
 
     if not searching:
         if not required and not ctx.budget.ok():
             ctx.trace.log("budget.stop", where=tag, reason=ctx.budget.spend_reason())
             return Asked(None, Usage(), False, False, "budget")
-        res = await ctx.llm.complete(bare.user, system=bare.system, schema=schema, tag=tag)
+        res = await ctx.llm.complete(bare.user, system=bare.system, schema=schema, tag=tag, effort=effort)
         ctx.budget.charge(res.usage)
         return Asked(res.parsed, res.usage, res.cached, False, res.stop_reason)
 
@@ -252,6 +258,9 @@ async def ask(
         stop_on={tool["name"]},
         max_steps=allowed,
         tag=tag,
+        # Passed only when set, so an engine without an `effort` knob is
+        # untouched unless a config asks it for one.
+        **({"effort": effort} if effort else {}),
     )
     usage = result.usage
     out = from_call(result, tool["name"], schema)
@@ -263,7 +272,7 @@ async def ask(
         recovery = bare.user
         if notes:
             recovery = f"{bare.user}\n\n---\n\nYour notes so far:\n{notes}"
-        res = await ctx.llm.complete(recovery, system=bare.system, schema=schema, tag=tag)
+        res = await ctx.llm.complete(recovery, system=bare.system, schema=schema, tag=tag, effort=effort)
         ctx.budget.charge(res.usage)
         usage += res.usage
         out = res.parsed

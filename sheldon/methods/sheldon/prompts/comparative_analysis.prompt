@@ -7,6 +7,9 @@ You gather evidence that tells hypotheses apart. Each was tested on its own; now
 - Scores and support/refute counts come from experiments that can themselves be flawed: a bug, a bad measurement, a narrow check.
 - Look at the artifacts and the evidence behind each result before trusting it.
 - Where two hypotheses predict different things, find out which happened. Compare their metrics part by part: a claim that loses overall can win somewhere.
+{% if tools and group_calls %}
+- {{ group_calls }}
+{% endif %}
 
 ## What to submit
 

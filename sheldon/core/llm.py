@@ -529,6 +529,7 @@ class LLM:
         provider: str = "auto",
         base_url: str | None = None,
         api_key: str | None = None,
+        parallel_tools: bool = False,
     ) -> None:
         self.provider = provider
         self.base_url = base_url
@@ -548,6 +549,12 @@ class LLM:
         self.total = Usage()
         #: what was actually spent at the provider this time
         self.billed = Usage()
+        #: in `converse`, start the probe calls of one assistant turn together
+        #: when `execute` offers a `prefetch` (the tool-loop engine's does).
+        #: Off by default: safe only when a turn's calls cannot depend on each
+        #: other, e.g. stateless queries to a remote model -- not a shell or a
+        #: scratchpad written and read in the same turn.
+        self.parallel_tools = parallel_tools
 
     def _backend(self) -> Backend:
         if self._backend_impl is None:
@@ -709,41 +716,59 @@ class LLM:
                 stopped_by = "no_tool_use_blocks"
                 break
 
+            # With `parallel_tools`, a turn's executable calls start together
+            # (`prefetch` overlaps their I/O); the loop below still dispatches,
+            # records and returns them one by one in the order the model asked,
+            # so only wall-clock time changes.
+            discard: Callable[[], None] | None = None
+            prefetch = getattr(execute, "prefetch", None)
+            if self.parallel_tools and prefetch is not None:
+                ahead = [
+                    (u.get("name", ""), u.get("input") or {})
+                    for u in uses
+                    if not (stop_on and u.get("name", "") in stop_on)
+                ]
+                if len(ahead) > 1:
+                    discard = prefetch(ahead)
             results: list[dict[str, Any]] = []
             terminal = False
-            for use in uses:
-                name, args = use.get("name", ""), use.get("input") or {}
-                if stop_on and name in stop_on:
-                    calls.append(ToolCall(name=name, input=args, result=None))
-                    stopped_by, terminal = name, True
-                    results.append(
-                        {"type": "tool_result", "tool_use_id": use.get("id"), "content": "recorded"}
-                    )
-                    continue
-                if execute is None:
-                    results.append(
-                        {
-                            "type": "tool_result",
-                            "tool_use_id": use.get("id"),
-                            "content": f"no handler for {name}",
-                            "is_error": True,
-                        }
-                    )
-                    continue
-                try:
-                    out = await execute(name, args)
-                    is_error = False
-                except Exception as e:
-                    out, is_error = f"{type(e).__name__}: {e}", True
-                calls.append(ToolCall(name=name, input=args, result=out, is_error=is_error))
-                block: dict[str, Any] = {
-                    "type": "tool_result",
-                    "tool_use_id": use.get("id"),
-                    "content": str(out)[:8000],
-                }
-                if is_error:
-                    block["is_error"] = True
-                results.append(block)
+            try:
+                for use in uses:
+                    name, args = use.get("name", ""), use.get("input") or {}
+                    if stop_on and name in stop_on:
+                        calls.append(ToolCall(name=name, input=args, result=None))
+                        stopped_by, terminal = name, True
+                        results.append(
+                            {"type": "tool_result", "tool_use_id": use.get("id"), "content": "recorded"}
+                        )
+                        continue
+                    if execute is None:
+                        results.append(
+                            {
+                                "type": "tool_result",
+                                "tool_use_id": use.get("id"),
+                                "content": f"no handler for {name}",
+                                "is_error": True,
+                            }
+                        )
+                        continue
+                    try:
+                        out = await execute(name, args)
+                        is_error = False
+                    except Exception as e:
+                        out, is_error = f"{type(e).__name__}: {e}", True
+                    calls.append(ToolCall(name=name, input=args, result=out, is_error=is_error))
+                    block: dict[str, Any] = {
+                        "type": "tool_result",
+                        "tool_use_id": use.get("id"),
+                        "content": str(out)[:8000],
+                    }
+                    if is_error:
+                        block["is_error"] = True
+                    results.append(block)
+            finally:
+                if discard is not None:
+                    discard()
 
             # All results for one assistant turn go back in a single user
             # message; splitting them teaches the model to stop calling tools

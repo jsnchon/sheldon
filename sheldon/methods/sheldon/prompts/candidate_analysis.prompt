@@ -14,6 +14,9 @@ You test one hypothesis. This is iteration {{ iteration }} of at most {{ max_ite
 - Choose candidates that would tell you whether the claim holds, then improve on the best so far; a lower score is still a result.
 {% endif %}
 - Look for evidence that supports and that refutes the hypothesis. The observation regions below are kinds of evidence to look for, not tools.
+{% if tools and group_calls %}
+- {{ group_calls }}
+{% endif %}
 - Revise the claim only if evidence you gathered contradicts it, or a small change of approach -- not a code fix -- should help, and the revision predicts a better score (`predicts_improvement`). A finding that something does not help is an observation refuting the claim, not a revision.
 
 ## What to submit

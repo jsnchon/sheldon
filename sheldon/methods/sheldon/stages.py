@@ -23,11 +23,13 @@ from sheldon.methods.sheldon.run import Run, Step
 from sheldon.methods.sheldon.schemas import (
     SUBMIT_EVIDENCE,
     SUBMIT_EXPLORATION,
+    SUBMIT_EXPLORATION_OBS,
     SUBMIT_FINAL,
     SUBMIT_MERGES,
     SUBMIT_REVISION,
     SUBMIT_SELECTION,
     EvidenceOut,
+    ExploreObsOut,
     ExploreOut,
     FinalOut,
     MergeOut,
@@ -127,11 +129,13 @@ def explore_step(run: Run) -> Step:
         distinct="\n".join(s.render_hypothesis(h) for h in s.distinct_on_parts()
                            if h not in eligible(run)),
     )
-    return Step("explore", ctx, ExploreOut, SUBMIT_EXPLORATION, "explore",
+    obs = bool(run.param("explore_observations", False))
+    return Step("explore", ctx, ExploreObsOut if obs else ExploreOut,
+                SUBMIT_EXPLORATION_OBS if obs else SUBMIT_EXPLORATION, "explore",
                 steps=int(run.param("explore_probe_calls", 8)))
 
 
-def apply_explore(run: Run, out: ExploreOut | None, _retrievals: list[Retrieval]) -> dict[str, Any]:
+def apply_explore(run: Run, out: ExploreOut | None, retrievals: list[Retrieval]) -> dict[str, Any]:
     s, r = run.state, run.round
     out = out or ExploreOut()
     regions: dict[str, list[str]] = {"added": [], "folded": [], "full": []}
@@ -148,6 +152,11 @@ def apply_explore(run: Run, out: ExploreOut | None, _retrievals: list[Retrieval]
     for d in out.hypotheses:
         h = s.add(d.statement, d.rationale, d.region, r)
         (added if h else dupes).append(h.id if h else d.statement[:80])
+    # `explore_observations`: what explore saw with the tools is filed, after
+    # the regions it opened, so it survives as evidence and not only as the
+    # hypotheses it chose to write down. Its verdicts can name only hypotheses
+    # that existed before this call.
+    observed = file_observations(run, list(getattr(out, "observations", []) or []), retrievals, "explore")
     allowed = {h.id for h in eligible(run)}
     revived, refused = [], []
     for hid in out.revive:
@@ -159,7 +168,7 @@ def apply_explore(run: Run, out: ExploreOut | None, _retrievals: list[Retrieval]
             refused.append(hid)
     result = dict(round=r, added=added, duplicates=dupes, revived=revived, revive_refused=refused,
                   regions_added=regions["added"], regions_folded=regions["folded"],
-                  regions_refused_full=regions["full"], axes_replaced=replaced,
+                  regions_refused_full=regions["full"], axes_replaced=replaced, observations=observed,
                   unplaced={space: s.unplaced(space) for space in ("h", "o")})
     run.ctx.trace.log("explore.done", **result)
     return result
