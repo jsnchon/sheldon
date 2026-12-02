@@ -9,6 +9,7 @@ from pydantic import BaseModel
 
 from sheldon.core.probes import ProbeSet, Retrieval
 from sheldon.core.types import RunContext, Task, Usage
+from sheldon.methods.sheldon import inputs
 from sheldon.methods.sheldon.prompts import render
 from sheldon.methods.sheldon.schemas import PlanOut
 from sheldon.methods.sheldon.state import State
@@ -163,7 +164,13 @@ class Run:
                 "group_calls": GROUP_CALLS if self.param("group_tool_calls", False) else "",
                 "explore_obs": bool(self.param("explore_observations", False)),
                 "behavior_first": BEHAVIOR_FIRST if self.param("rank_behavior_first", False) else "",
-                "surveyed": bool(self.survey), "survey_summary": self.survey_summary()}
+                "surveyed": bool(self.survey), "survey_summary": self.survey_summary(),
+                # C (`screen`): unset, every prompt renders as before.
+                "screening": bool(self.param("screen", False)), "deep_k": int(self.param("deep_k", 2)),
+                # v4 (`input_map`): unset, every prompt renders as before. `untried`
+                # is filled in by explore_step only.
+                "input_map": inputs.render_map(inputs.dimensions(self.param)), "untried": "",
+                "coverage_quota": inputs.quota(self)}
 
     def survey_summary(self) -> str:
         """One line per surveyed area: its name, whether anything stood out, and what."""

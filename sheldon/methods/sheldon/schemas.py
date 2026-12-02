@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+from functools import cache
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, create_model
 
 from sheldon.methods.stage import submit_tool
 
@@ -117,6 +118,51 @@ class SurveyAreaOut(BaseModel):
     notes: str = Field(default="", description="One or two sentences on what stood out, if anything")
 
 
+class ScreenOut(BaseModel):
+    """`screen`: one quick, targeted first test of one hypothesis (no revision)."""
+
+    observations: list[ObservationDraft] = Field(
+        default_factory=list,
+        description="What the screen found, each a checkable finding with a verdict on the hypothesis",
+    )
+    notes: str = Field(default="", description="One or two sentences: what you tried and what it showed")
+
+
+class AccountRow(BaseModel):
+    observation: str = Field(default="", description="Observation id")
+    kind: Literal["anomaly", "expected", "tool_failure"] = Field(
+        default="anomaly", description="anomaly, expected or tool_failure")
+    explained_by: list[str] = Field(
+        default_factory=list,
+        description="For an anomaly: ids of live hypotheses or keys of new ones that would produce it")
+    why: str = Field(default="", description="For expected or tool_failure: one sentence")
+
+
+# A hypothesis the account stage proposes: explore's draft plus what it explains. (No
+# docstring: a model's docstring is part of the JSON schema the model sees.)
+class AccountHypothesisDraft(HypothesisDraft):
+    key: str = Field(default="", description="A short label other rows can cite")
+    explains: list[str] = Field(default_factory=list, description="Ids of the anomalies this hypothesis accounts for")
+
+
+# `account`: every listed observation sorted, every anomaly explained.
+class AccountOut(BaseModel):
+    rows: list[AccountRow] = Field(default_factory=list, description="One row per listed observation")
+    hypothesis_regions: list[RegionDraft] = Field(default_factory=list)
+    hypotheses: list[AccountHypothesisDraft] = Field(default_factory=list)
+
+
+@cache
+def tag_schema(dimensions: tuple[str, ...]) -> type[BaseModel]:
+    """`tag_inputs`: one row per request, one value number per labeled dimension.
+    (`create_model` gives the models no docstring, so the schema has no description.)"""
+    fields = {"request": (str, Field(default="", description="Request id, as given"))}
+    for d in dimensions:
+        fields[d] = (int, Field(default=0, description=f"The number of the best-fitting value of {d}"))
+    row = create_model("TagRow", **fields)
+    return create_model("TagOut", rows=(list[row], Field(default_factory=list, description="One row per request")))
+
+
 class EvidenceOut(BaseModel):
     observations: list[ObservationDraft] = Field(default_factory=list)
     summary: str = ""
@@ -149,6 +195,7 @@ SUBMIT_FINAL = submit_tool("submit_final", "Submit the final answer. Call once, 
 SUBMIT_EXPLORATION_OBS = submit_tool(
     "submit_exploration", "Submit regions, hypotheses and what you observed. Call once, at the end.", ExploreObsOut)
 SUBMIT_SURVEY = submit_tool("submit_survey", "Submit what this area showed. Call once, at the end.", SurveyAreaOut)
+SUBMIT_SCREEN = submit_tool("submit_screen", "Submit what this screen showed. Call once, at the end.", ScreenOut)
 
 #: every submit tool and its schema, for fixtures that answer by tool name
 SUBMIT_SCHEMAS = {
@@ -160,4 +207,5 @@ SUBMIT_SCHEMAS = {
     "submit_revision": ReviseOut,
     "submit_final": FinalOut,
     "submit_survey": SurveyAreaOut,
+    "submit_screen": ScreenOut,
 }

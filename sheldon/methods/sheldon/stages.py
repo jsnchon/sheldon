@@ -18,6 +18,7 @@ from sheldon.core.probes import Retrieval
 from sheldon.core.types import Usage
 from sheldon.methods.base import answer_format_hint
 from sheldon.methods.retrievals import has_retrievals, render_retrievals
+from sheldon.methods.sheldon import inputs
 from sheldon.methods.sheldon.prompts import render
 from sheldon.methods.sheldon.run import Run, Step
 from sheldon.methods.sheldon.schemas import (
@@ -128,6 +129,7 @@ def explore_step(run: Run) -> Step:
         eligible="\n".join(s.render_hypothesis(h) for h in eligible(run)),
         distinct="\n".join(s.render_hypothesis(h) for h in s.distinct_on_parts()
                            if h not in eligible(run)),
+        untried=inputs.render_untried(run),
     )
     obs = bool(run.param("explore_observations", False))
     return Step("explore", ctx, ExploreObsOut if obs else ExploreOut,
@@ -179,7 +181,10 @@ def apply_explore(run: Run, out: ExploreOut | None, retrievals: list[Retrieval])
 
 def select_needed(run: Run) -> bool:
     """Round 1 tests everything explore opened; later rounds choose only when
-    there are more candidates than slots. Kept hypotheses never take a slot."""
+    there are more candidates than slots. Kept hypotheses never take a slot.
+    With `screen` on, screening and `deep_k` choose instead."""
+    if run.param("screen", False):
+        return False
     return run.round > 1 and len(run.state.of(PENDING)) > int(run.param("select_k", 5))
 
 
@@ -206,7 +211,7 @@ def apply_select(run: Run, out: SelectOut | None) -> list[str]:
         chosen, by = [h.id for h in sorted(pending, key=lambda h: -h.born)][:k], "fallback"
     for h in pending:
         if h.id not in chosen:
-            s.shelve(h, f"not selected in round {run.round}", run.round)
+            s.shelve(h, f"not selected in round {run.round}", run.round, by="select")
     run.ctx.trace.log("select.done", round=run.round, chosen=chosen, by=by,
                       reasoning=(out.reasoning if out else "")[:600])
     return chosen
@@ -306,14 +311,14 @@ def apply_exploit(run: Run, out: ReviseOut | None) -> dict[str, list[str]]:
                 kind = "keep"
             elif leader is None or leader.id != h.id:
                 # The leader stays live beside its refinement, which has to beat it.
-                s.shelve(h, f"refined into {child.id}", r)
+                s.shelve(h, f"refined into {child.id}", r, by="refined")
         elif kind == "shelve" and s.leader() is not None and s.leader().id == h.id:
             # The run's best stays live: shelving it leaves the next round
             # nothing to build on.
             kind = "keep"
             run.ctx.trace.log("exploit.kept_leader", round=r, hypothesis=h.id, rationale=op.rationale[:300])
         elif kind == "shelve":
-            s.shelve(h, op.rationale or "shelved by revise", r)
+            s.shelve(h, op.rationale or "shelved by revise", r, by="exploit")
         done[kind].append(h.id)
     done["keep"] += [h.id for h in s.of(TESTED) if h.id not in decided]
     run.ctx.trace.log("exploit.done", round=r, **done)

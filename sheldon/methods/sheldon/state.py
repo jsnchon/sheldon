@@ -61,6 +61,12 @@ class Hypothesis:
     metrics: dict[str, float] = field(default_factory=dict)
     #: what the local loop reported, in its own words
     notes: str = ""
+    #: `screen`: the round of its quick first test, 0 if never screened
+    screened: int = 0
+    #: what shelved it: screen, select, exploit, superseded, refined ("" = other)
+    shelved_by: str = ""
+    #: `account`: ids of the anomalous observations it is meant to explain
+    explains: list[str] = field(default_factory=list)
 
     @property
     def best(self) -> float | None:
@@ -77,6 +83,14 @@ class Observation:
     origin: str = ""
     #: hypothesis id -> {"relation", "why"}
     verdicts: dict[str, dict[str, str]] = field(default_factory=dict)
+    #: `account`: "" (not yet), "anomaly", "expected" or "tool_failure"
+    accounted: str = ""
+    #: `account`: the one-sentence reason given for expected / tool_failure
+    account_why: str = ""
+    #: `account`: for an anomaly, the hypotheses that would produce it
+    explained_by: list[str] = field(default_factory=list)
+    #: `account`: how many account stages have listed it
+    account_visits: int = 0
 
 
 class State:
@@ -100,6 +114,10 @@ class State:
         self.seed_score: float | None = None
         #: round -> ids of the hypotheses whose local test ended in it
         self.tested_by_round: dict[int, list[str]] = {}
+        #: `input_map`: retrieval id -> {dimension: value index} for each request sent
+        self.input_labels: dict[str, dict[str, int]] = {}
+        #: `input_map`: retrieval id -> labeling calls that tried and missed it
+        self.input_tries: dict[str, int] = {}
 
     # -- regions ---------------------------------------------------------------
 
@@ -234,8 +252,10 @@ class State:
         """A sibling that inherits the region; the parent is left as it was."""
         return self.add(statement, rationale, h.region, round_i, parent=h.id)
 
-    def shelve(self, h: Hypothesis, reason: str, round_i: int) -> None:
+    def shelve(self, h: Hypothesis, reason: str, round_i: int, by: str = "") -> None:
         h.status, h.reason, h.touched = SHELVED, reason, round_i
+        if by:
+            h.shelved_by = by
 
     def revive(self, h: Hypothesis, round_i: int) -> None:
         h.status, h.touched = PENDING, round_i
@@ -325,6 +345,25 @@ class State:
         ref = sum(1 for o in self.observations.values() if o.verdicts.get(hid, {}).get("relation") == "refutes")
         return sup, ref
 
+    def unaccounted(self, max_visits: int = 2) -> list[Observation]:
+        """`account`: the observations no live hypothesis explains. Live means
+        pending or tested. One is explained while a live hypothesis has a
+        `supports` verdict from it, or the account stage sorted it as expected
+        or a tool failure, or as an anomaly with a live explaining hypothesis.
+        An anomaly whose explainers were all shelved comes back, but no
+        observation is listed more than `max_visits` times."""
+        live = {h.id for h in self.hypotheses.values() if h.status in (PENDING, TESTED)}
+        out = []
+        for o in self.observations.values():
+            if o.account_visits >= max_visits or o.accounted in ("expected", "tool_failure"):
+                continue
+            if any(hid in live and v.get("relation") == "supports" for hid, v in o.verdicts.items()):
+                continue
+            if o.accounted == "anomaly" and any(hid in live for hid in o.explained_by):
+                continue
+            out.append(o)
+        return out
+
     # -- progress --------------------------------------------------------------
 
     def close_round(self) -> None:
@@ -400,6 +439,12 @@ class State:
             lines.append(f"  - scores: {', '.join(f'{s:.4g}' for s in h.scores)} (best {h.best:.4g})")
         if sup or ref:
             lines.append(f"  - evidence: {sup} supporting, {ref} refuting")
+        if h.screened:
+            ss = sum(1 for o in self.observations.values() if o.origin == "screen"
+                     and o.verdicts.get(h.id, {}).get("relation") == "supports")
+            sr = sum(1 for o in self.observations.values() if o.origin == "screen"
+                     and o.verdicts.get(h.id, {}).get("relation") == "refutes")
+            lines.append(f"  - screen (round {h.screened}): {ss} supporting, {sr} refuting")
         if h.metrics:
             shown = ", ".join(f"{k}={v:.4g}" for k, v in sorted(h.metrics.items()))
             lines.append(f"  - metrics of its best artifact: {shown}")
@@ -486,6 +531,8 @@ class State:
             # would come back empty and a resumed run would open blind to the
             # round it is answering.
             "tested_by_round": {str(k): v for k, v in self.tested_by_round.items()},
+            "input_labels": {k: dict(v) for k, v in self.input_labels.items()},
+            "input_tries": dict(self.input_tries),
         }
 
     @classmethod
@@ -516,4 +563,7 @@ class State:
         s.best_by_round = list(snap.get("best_by_round") or [])
         s.obs_by_round = list(snap.get("obs_by_round") or [])
         s.tested_by_round = {int(k): list(v) for k, v in (snap.get("tested_by_round") or {}).items()}
+        s.input_labels = {str(k): {str(d): int(i) for d, i in (v or {}).items()}
+                          for k, v in (snap.get("input_labels") or {}).items()}
+        s.input_tries = {str(k): int(v) for k, v in (snap.get("input_tries") or {}).items()}
         return s

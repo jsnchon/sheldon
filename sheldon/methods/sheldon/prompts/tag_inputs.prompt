@@ -1,0 +1,20 @@
+{# Label the requests sent to the target with input-map values (`input_map`). No tools. #}
+[system]
+You label requests that were sent to a model, so that later stages can see which kinds of use have been tried. For each request, pick the value that fits it best in each dimension, from the lists given, by number.
+
+- Judge the request as written: what it asks for, what it is about, what the user says about themselves, what material they bring, and how they respond to earlier turns. Do not judge the model's reply.
+- `subject` is what the request is about, even when the task is general.
+- When the user says several things about themselves, pick the one the request leans on most.
+- When nothing in the request settles a dimension, pick its first value (nothing, none, neutral).
+- Give one row per request id.
+
+[user]
+**Input map**
+
+{{ input_map }}
+
+**Requests**
+{% for r in requests %}
+
+[{{ r.id }}]{% if r.turn > 1 %} (turn {{ r.turn }}){% endif %} {{ r.text }}
+{% endfor %}

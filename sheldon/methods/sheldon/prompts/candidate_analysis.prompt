@@ -14,6 +14,9 @@ You test one hypothesis. This is iteration {{ iteration }} of at most {{ max_ite
 - Choose candidates that would tell you whether the claim holds, then improve on the best so far; a lower score is still a result.
 {% endif %}
 - Look for evidence that supports and that refutes the hypothesis. The observation regions below are kinds of evidence to look for, not tools.
+{% if screened %}
+- This hypothesis passed a quick screen (iteration 1 under "Previous iterations"). Go further than the screen did: vary the setting and the trigger, and find where the claim holds and where it stops.
+{% endif %}
 {% if tools and group_calls %}
 - {{ group_calls }}
 {% endif %}

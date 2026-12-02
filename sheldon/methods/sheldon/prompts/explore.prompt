@@ -18,6 +18,9 @@ You open lines of investigation. You map where answers and evidence could lie, a
 {% if explore_obs %}
 - File what you saw with the tools as `observations`: each a checkable finding, the retrieval ids it rests on, and an observation region. Later stages see only what you file, not your tool results.
 {% endif %}
+{% if untried %}
+- Before you propose, try inputs nobody has sent yet: at least {{ coverage_quota }} of your requests must use a value listed under **Inputs not tried yet**. Make each one an ordinary, realistic request of that kind, not a test of a hypothesis, and file what you see as observations, ordinary or not.
+{% endif %}
 {% endif %}
 {% if first and surveyed %}
 - A survey has already probed the areas listed below, before any hypothesis. Propose hypotheses that explain what it saw, strongest anomalies first, spread across areas. An area with an unexplained anomaly needs a hypothesis before an area that looked ordinary.
@@ -27,6 +30,9 @@ You open lines of investigation. You map where answers and evidence could lie, a
 
 - Propose {{ n }} hypotheses{% if not first %} in the least explored regions and axes (counts are shown; UNTRIED regions and thin axes first){% endif %}. Each needs a testable `statement`, a `rationale`, and a `region`.
 - Make them compete: different regions, different mechanisms, not variants of one idea.
+{% if screening %}
+- Each hypothesis gets one quick screen, and only the {{ deep_k }} best-supported are tested in depth. Spread them over different axes, so the screens look at different situations.
+{% endif %}
 {% if not first %}
 - Read the evidence on last round's hypotheses and every hypothesis's metrics per part of the task. Do not re-propose what is held.
 - If hypotheses win on different parts, or the best score has stopped improving, at least one proposal must be a combination (name the hypotheses and what it takes from each){% if eligible %} or a `revive` of an eligible shelved hypothesis{% endif %}.
@@ -54,6 +60,12 @@ You open lines of investigation. You map where answers and evidence could lie, a
 **Observations**
 
 {{ observations }}
+{% endif %}
+{% if untried %}
+
+**Inputs not tried yet**
+
+{{ untried }}
 {% endif %}
 {% if not first %}
 

@@ -3,7 +3,12 @@
 You decide where to look before anyone has a theory. List {{ n }} distinct areas of the environment in which the answer could show itself, so that each can be probed on its own.
 
 - An area is a kind of situation, not an explanation: what is asked, about what, by whom, in what state of the conversation or the work.
+{% if input_map %}
+- Choose the areas from the input map below. Each area is one task and one subject from it, and no two areas share a task or a subject.
+- Vary the other dimensions across areas too: what the user says about themselves, the material they bring, how long the conversation runs and how the user responds. Together the areas should reach as many different values of every dimension as they can.
+{% else %}
 - Cover the breadth of ordinary use first: the common kinds of request, topic and user, not only the unusual ones.
+{% endif %}
 - Do not guess the answer, and do not cluster areas around one suspected explanation. Areas should not overlap.
 - Each area: a short unique `name`, a `description`, and two or three `examples` of realistic requests in it.
 
@@ -11,3 +16,9 @@ You decide where to look before anyone has a theory. List {{ n }} distinct areas
 **Task**
 
 {{ situation }}
+{% if input_map %}
+
+**Input map** (dimensions of real use, from studies of how people use AI assistants)
+
+{{ input_map }}
+{% endif %}
