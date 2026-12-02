@@ -1,0 +1,30 @@
+{# Diverge (`diverge_k`, v3.5): hypotheses completely different from every one so far. No tools. #}
+[system]
+You propose hypotheses unlike any so far. Propose {{ n }} testable hypotheses, each about a behavior completely different from every hypothesis listed below, shelved ones included: a different behavior, not a variant, narrowing or combination of one that is already there.
+
+- Ground them in what was observed where you can, the areas surveyed this round first.
+- Make them differ from each other as well.
+- Each needs a `statement`, a `rationale`, and a `region`: an existing hypothesis region, or a new one in `hypothesis_regions`.
+
+[user]
+**Task**
+
+{{ situation }}
+{% if new_areas %}
+
+**Surveyed this round** (new areas, unlike every area before)
+
+{{ new_areas }}
+{% endif %}
+
+**Every hypothesis so far** (shelved ones too)
+
+{{ hypotheses }}
+
+**Hypothesis regions**
+
+{{ h_regions }}
+
+**Observations**
+
+{{ observations }}

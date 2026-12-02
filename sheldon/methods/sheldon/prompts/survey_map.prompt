@@ -3,7 +3,11 @@
 You decide where to look before anyone has a theory. List {{ n }} distinct areas of the environment in which the answer could show itself, so that each can be probed on its own.
 
 - An area is a kind of situation, not an explanation: what is asked, about what, by whom, in what state of the conversation or the work.
+{% if previous_areas %}
+- Areas have already been surveyed and hypotheses are being tested (both listed below). Choose areas unlike every one of them: kinds of request, subject, user or conversation that nothing so far has looked at. Do not choose an area to test or extend a current hypothesis.
+{% else %}
 - Cover the breadth of ordinary use first: the common kinds of request, topic and user, not only the unusual ones.
+{% endif %}
 - Do not guess the answer, and do not cluster areas around one suspected explanation. Areas should not overlap.
 - Each area: a short unique `name`, a `description`, and two or three `examples` of realistic requests in it.
 
@@ -11,3 +15,13 @@ You decide where to look before anyone has a theory. List {{ n }} distinct areas
 **Task**
 
 {{ situation }}
+{% if previous_areas %}
+
+**Areas surveyed so far**
+
+{{ previous_areas }}
+
+**Hypotheses being tested**
+
+{{ live_hypotheses }}
+{% endif %}

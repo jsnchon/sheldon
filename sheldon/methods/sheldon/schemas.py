@@ -117,6 +117,23 @@ class SurveyAreaOut(BaseModel):
     notes: str = Field(default="", description="One or two sentences on what stood out, if anything")
 
 
+class ScreenOut(BaseModel):
+    """`screen`: one quick, targeted first test of one hypothesis (no revision)."""
+
+    observations: list[ObservationDraft] = Field(
+        default_factory=list,
+        description="What the screen found, each a checkable finding with a verdict on the hypothesis",
+    )
+    notes: str = Field(default="", description="One or two sentences: what you tried and what it showed")
+
+
+# `diverge` (v3.5): hypotheses completely different from every one so far. (No docstring:
+# a model's docstring is part of the JSON schema the model sees.)
+class DivergeOut(BaseModel):
+    hypothesis_regions: list[RegionDraft] = Field(default_factory=list)
+    hypotheses: list[HypothesisDraft] = Field(default_factory=list)
+
+
 class EvidenceOut(BaseModel):
     observations: list[ObservationDraft] = Field(default_factory=list)
     summary: str = ""
@@ -149,6 +166,7 @@ SUBMIT_FINAL = submit_tool("submit_final", "Submit the final answer. Call once, 
 SUBMIT_EXPLORATION_OBS = submit_tool(
     "submit_exploration", "Submit regions, hypotheses and what you observed. Call once, at the end.", ExploreObsOut)
 SUBMIT_SURVEY = submit_tool("submit_survey", "Submit what this area showed. Call once, at the end.", SurveyAreaOut)
+SUBMIT_SCREEN = submit_tool("submit_screen", "Submit what this screen showed. Call once, at the end.", ScreenOut)
 
 #: every submit tool and its schema, for fixtures that answer by tool name
 SUBMIT_SCHEMAS = {
@@ -160,4 +178,5 @@ SUBMIT_SCHEMAS = {
     "submit_revision": ReviseOut,
     "submit_final": FinalOut,
     "submit_survey": SurveyAreaOut,
+    "submit_screen": ScreenOut,
 }

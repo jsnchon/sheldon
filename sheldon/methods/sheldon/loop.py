@@ -74,19 +74,34 @@ async def round_staged(run: Run) -> tuple[Usage, bool]:
         asked = await staged(run, stages.merge_step(run, spaces))
         usage += asked.usage
         stages.apply_merge(run, asked.parsed, spaces)
+    # v3.5 (`survey_per_round`): new hypothesis-free survey areas, before explore.
+    usage += await survey.rolling(run)
     asked = await staged(run, stages.explore_step(run))
     usage += asked.usage
     stages.apply_explore(run, asked.parsed, asked.retrievals)
-    if stages.select_needed(run):
+    # v3.5 (`diverge_k`): hypotheses completely different from all so far; screened below.
+    usage += await stages.diverge(run)
+    if run.param("screen", False):
+        # C: screen every new hypothesis, then test only the best `deep_k` in depth.
+        new = [h.id for h in run.state.of(PENDING) if h.screened != run.round]
+        if not new:
+            return usage, False
+        usage += await candidate_analysis.screen_all(run, new)
+        chosen = candidate_analysis.choose_deep(run, new)
+        usage += await candidate_analysis.run_all(run, chosen, after_screen=True)
+    elif stages.select_needed(run):
         asked = await staged(run, stages.select_step(run))
         usage += asked.usage
         chosen = stages.apply_select(run, asked.parsed)
+        chosen = chosen or stages.resumed_targets(run)
+        if not chosen:
+            return usage, False
+        usage += await candidate_analysis.run_all(run, chosen)
     else:
-        chosen = [h.id for h in run.state.of(PENDING)]
-    chosen = chosen or stages.resumed_targets(run)
-    if not chosen:
-        return usage, False
-    usage += await candidate_analysis.run_all(run, chosen)
+        chosen = [h.id for h in run.state.of(PENDING)] or stages.resumed_targets(run)
+        if not chosen:
+            return usage, False
+        usage += await candidate_analysis.run_all(run, chosen)
     asked = await staged(run, stages.comparative_analysis_step(run))
     usage += asked.usage
     stages.apply_comparative_analysis(run, asked.parsed, asked.retrievals)
@@ -106,6 +121,9 @@ class Sheldon(Method):
         mode = str(self.param("mode", "staged"))
         if mode not in ("staged", "session"):
             raise ValueError(f"sheldon: unknown mode {mode!r}; use staged or session")
+        if mode == "session" and (self.param("screen", False) or self.param("survey_per_round", 0)
+                                  or self.param("diverge_k", 0)):
+            raise ValueError("sheldon: `screen`, `survey_per_round` and `diverge_k` run in mode=staged only")
         run = Run(ctx=ctx, task=task, param=self.param)
         usage = Usage()
         stop = "max_rounds"

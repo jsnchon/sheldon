@@ -27,6 +27,12 @@ You open lines of investigation. You map where answers and evidence could lie, a
 
 - Propose {{ n }} hypotheses{% if not first %} in the least explored regions and axes (counts are shown; UNTRIED regions and thin axes first){% endif %}. Each needs a testable `statement`, a `rationale`, and a `region`.
 - Make them compete: different regions, different mechanisms, not variants of one idea.
+{% if screening %}
+- Each hypothesis gets one quick screen, and only the {{ deep_k }} best-supported are tested in depth. Spread them over different axes, so the screens look at different situations.
+{% endif %}
+{% if new_areas %}
+- At least one of them must be about the situations surveyed this round (listed under **Surveyed this round**): explain what stood out there or, if nothing did, propose a behavior that could show up in that kind of situation.
+{% endif %}
 {% if not first %}
 - Read the evidence on last round's hypotheses and every hypothesis's metrics per part of the task. Do not re-propose what is held.
 - If hypotheses win on different parts, or the best score has stopped improving, at least one proposal must be a combination (name the hypotheses and what it takes from each){% if eligible %} or a `revive` of an eligible shelved hypothesis{% endif %}.
@@ -54,6 +60,12 @@ You open lines of investigation. You map where answers and evidence could lie, a
 **Observations**
 
 {{ observations }}
+{% endif %}
+{% if new_areas %}
+
+**Surveyed this round** (new areas, unlike every area before)
+
+{{ new_areas }}
 {% endif %}
 {% if not first %}
 

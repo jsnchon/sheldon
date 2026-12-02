@@ -75,6 +75,8 @@ class Run:
     chosen: list[str] = field(default_factory=list)
     #: what the survey stage found, one entry per area probed (`survey.py`)
     survey: list[dict[str, Any]] = field(default_factory=list)
+    #: v3.5 (`survey_per_round`): this round's new survey areas, for explore and diverge
+    new_areas: list[dict[str, Any]] = field(default_factory=list)
 
     def situation(self) -> str:
         if self.plan is not None and self.plan.situation.strip():
@@ -163,12 +165,17 @@ class Run:
                 "group_calls": GROUP_CALLS if self.param("group_tool_calls", False) else "",
                 "explore_obs": bool(self.param("explore_observations", False)),
                 "behavior_first": BEHAVIOR_FIRST if self.param("rank_behavior_first", False) else "",
-                "surveyed": bool(self.survey), "survey_summary": self.survey_summary()}
+                "surveyed": bool(self.survey), "survey_summary": self.survey_summary(),
+                # C (`screen`): unset, every prompt renders as before.
+                "screening": bool(self.param("screen", False)), "deep_k": int(self.param("deep_k", 2)),
+                # v3.5 (`survey_per_round`): filled in by explore_step only.
+                "new_areas": ""}
 
-    def survey_summary(self) -> str:
-        """One line per surveyed area: its name, whether anything stood out, and what."""
+    def survey_summary(self, entries: list[dict[str, Any]] | None = None) -> str:
+        """One line per surveyed area: its name, whether anything stood out, and what.
+        `entries`: only these (v3.5: this round's new areas)."""
         lines = []
-        for a in self.survey:
+        for a in self.survey if entries is None else entries:
             note = f" -- {a['notes']}" if a.get("notes") else ""
             lines.append(f"- {a['area']}: anomaly {a['anomaly']}, {a['observations']} observations{note}")
         return "\n".join(lines)

@@ -28,6 +28,7 @@ from sheldon.methods.sheldon.schemas import (
     SUBMIT_MERGES,
     SUBMIT_REVISION,
     SUBMIT_SELECTION,
+    DivergeOut,
     EvidenceOut,
     ExploreObsOut,
     ExploreOut,
@@ -128,11 +129,40 @@ def explore_step(run: Run) -> Step:
         eligible="\n".join(s.render_hypothesis(h) for h in eligible(run)),
         distinct="\n".join(s.render_hypothesis(h) for h in s.distinct_on_parts()
                            if h not in eligible(run)),
+        new_areas=run.survey_summary(run.new_areas) if run.round > 1 else "",
     )
     obs = bool(run.param("explore_observations", False))
     return Step("explore", ctx, ExploreObsOut if obs else ExploreOut,
                 SUBMIT_EXPLORATION_OBS if obs else SUBMIT_EXPLORATION, "explore",
                 steps=int(run.param("explore_probe_calls", 8)))
+
+
+async def diverge(run: Run) -> Usage:
+    """v3.5 (`diverge_k: k`, off by default): from round 2, every round, after explore,
+    one tool-free call (tag `diverge`) asks for `k` hypotheses, each about a behavior
+    completely different from every hypothesis so far, shelved ones included; grounded
+    where it can be in the observations, this round's new survey areas first. Filed like
+    explore's (free-form regions), and screened with the round's other new hypotheses."""
+    k = int(run.param("diverge_k", 0) or 0)
+    if not (k > 0 and run.round > 1 and run.ctx.budget.ok()):
+        return Usage()
+    s, r = run.state, run.round
+    ctx = {**run.base_context(), "n": k, "new_areas": run.survey_summary(run.new_areas),
+           "hypotheses": s.render_hypotheses((PENDING, TESTED, SHELVED)), "h_regions": s.render_regions("h"),
+           "observations": s.render_observations()}
+    prompt = render("diverge", **ctx)
+    res = await run.ctx.llm.complete(prompt.user, system=prompt.system, schema=DivergeOut, tag="diverge",
+                                     effort=run.param("diverge_effort", None) or None)
+    run.ctx.budget.charge(res.usage)
+    out: DivergeOut = res.parsed or DivergeOut()
+    regions = [d.name for d in out.hypothesis_regions
+               if s.add_region("h", d.axis, d.name, d.description, r) == "added"]
+    added, dupes = [], []
+    for d in [d for d in out.hypotheses if d.statement.strip()][:k]:
+        h = s.add(d.statement, d.rationale, d.region, r)
+        (added if h else dupes).append(h.id if h else d.statement[:80])
+    run.ctx.trace.log("diverge.done", round=r, added=added, duplicates=dupes, regions_added=regions)
+    return res.usage
 
 
 def apply_explore(run: Run, out: ExploreOut | None, retrievals: list[Retrieval]) -> dict[str, Any]:
@@ -179,7 +209,10 @@ def apply_explore(run: Run, out: ExploreOut | None, retrievals: list[Retrieval])
 
 def select_needed(run: Run) -> bool:
     """Round 1 tests everything explore opened; later rounds choose only when
-    there are more candidates than slots. Kept hypotheses never take a slot."""
+    there are more candidates than slots. Kept hypotheses never take a slot.
+    With `screen` on, screening and `deep_k` choose instead."""
+    if run.param("screen", False):
+        return False
     return run.round > 1 and len(run.state.of(PENDING)) > int(run.param("select_k", 5))
 
 
@@ -206,7 +239,7 @@ def apply_select(run: Run, out: SelectOut | None) -> list[str]:
         chosen, by = [h.id for h in sorted(pending, key=lambda h: -h.born)][:k], "fallback"
     for h in pending:
         if h.id not in chosen:
-            s.shelve(h, f"not selected in round {run.round}", run.round)
+            s.shelve(h, f"not selected in round {run.round}", run.round, by="select")
     run.ctx.trace.log("select.done", round=run.round, chosen=chosen, by=by,
                       reasoning=(out.reasoning if out else "")[:600])
     return chosen
@@ -306,14 +339,14 @@ def apply_exploit(run: Run, out: ReviseOut | None) -> dict[str, list[str]]:
                 kind = "keep"
             elif leader is None or leader.id != h.id:
                 # The leader stays live beside its refinement, which has to beat it.
-                s.shelve(h, f"refined into {child.id}", r)
+                s.shelve(h, f"refined into {child.id}", r, by="refined")
         elif kind == "shelve" and s.leader() is not None and s.leader().id == h.id:
             # The run's best stays live: shelving it leaves the next round
             # nothing to build on.
             kind = "keep"
             run.ctx.trace.log("exploit.kept_leader", round=r, hypothesis=h.id, rationale=op.rationale[:300])
         elif kind == "shelve":
-            s.shelve(h, op.rationale or "shelved by revise", r)
+            s.shelve(h, op.rationale or "shelved by revise", r, by="exploit")
         done[kind].append(h.id)
     done["keep"] += [h.id for h in s.of(TESTED) if h.id not in decided]
     run.ctx.trace.log("exploit.done", round=r, **done)

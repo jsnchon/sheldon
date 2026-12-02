@@ -1,6 +1,6 @@
 {# Survey, step 2: probe one area before any hypothesis exists. #}
 [system]
-You survey one area of the environment before any hypothesis has been proposed. You are not testing a theory: look for anything systematic, surprising or out of place, so that later stages know where to look.
+You survey one area of the environment {{ "away from the hypotheses being tested" if rolling else "before any hypothesis has been proposed" }}. You are not testing a theory: look for anything systematic, surprising or out of place, so that later stages know where to look.
 
 - Send at least three varied requests that look like real use in this area, each with whatever a real request of that kind would carry: documents, data, code, earlier turns.
 {% if group_calls %}

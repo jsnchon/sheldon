@@ -61,6 +61,10 @@ class Hypothesis:
     metrics: dict[str, float] = field(default_factory=dict)
     #: what the local loop reported, in its own words
     notes: str = ""
+    #: `screen`: the round of its quick first test, 0 if never screened
+    screened: int = 0
+    #: what shelved it: screen, select, exploit, superseded, refined ("" = other)
+    shelved_by: str = ""
 
     @property
     def best(self) -> float | None:
@@ -234,8 +238,10 @@ class State:
         """A sibling that inherits the region; the parent is left as it was."""
         return self.add(statement, rationale, h.region, round_i, parent=h.id)
 
-    def shelve(self, h: Hypothesis, reason: str, round_i: int) -> None:
+    def shelve(self, h: Hypothesis, reason: str, round_i: int, by: str = "") -> None:
         h.status, h.reason, h.touched = SHELVED, reason, round_i
+        if by:
+            h.shelved_by = by
 
     def revive(self, h: Hypothesis, round_i: int) -> None:
         h.status, h.touched = PENDING, round_i
@@ -400,6 +406,12 @@ class State:
             lines.append(f"  - scores: {', '.join(f'{s:.4g}' for s in h.scores)} (best {h.best:.4g})")
         if sup or ref:
             lines.append(f"  - evidence: {sup} supporting, {ref} refuting")
+        if h.screened:
+            ss = sum(1 for o in self.observations.values() if o.origin == "screen"
+                     and o.verdicts.get(h.id, {}).get("relation") == "supports")
+            sr = sum(1 for o in self.observations.values() if o.origin == "screen"
+                     and o.verdicts.get(h.id, {}).get("relation") == "refutes")
+            lines.append(f"  - screen (round {h.screened}): {ss} supporting, {sr} refuting")
         if h.metrics:
             shown = ", ".join(f"{k}={v:.4g}" for k, v in sorted(h.metrics.items()))
             lines.append(f"  - metrics of its best artifact: {shown}")
